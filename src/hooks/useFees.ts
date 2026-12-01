@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { supabase, isUuid } from "@/lib/supabase";
 import { type StatusVariant } from "@/components/ui/status-badge";
 import { toast } from "@/hooks/use-toast";
@@ -199,8 +199,18 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
 
+  // Every fetch gets a sequence number. Responses from an older fetch are
+  // discarded, so fast typing in the search box (each keystroke refetches)
+  // can never let a slow earlier response overwrite the latest one — which
+  // used to make the fee table and stat cards show another student's amounts.
+  const requestSeq = useRef(0);
+
    const fetchStudentFees = async (pageNum: number = page) => {
+     const requestId = ++requestSeq.current;
+     const isStale = () => requestId !== requestSeq.current;
+
      if (!instId || !isUuid(instId)) {
+       if (isStale()) return;
        setStudentFees([]);
        setTotal(0);
        setLoading(false);
@@ -248,6 +258,7 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
        }
 
        const { count, error: countError } = await countQuery;
+       if (isStale()) return;
        if (countError) throw countError;
        setTotal(count || 0);
 
@@ -270,6 +281,7 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
        }
 
        const { data: studentsData, error: studentsError } = await studentQuery;
+       if (isStale()) return;
        if (studentsError) throw studentsError;
 
        if (!studentsData || studentsData.length === 0) {
@@ -375,13 +387,15 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
          }
        });
 
+       if (isStale()) return;
        setStudentFees(formatted);
      } catch (error: any) {
+       if (isStale()) return;
        console.error("Error fetching student fees:", error);
        toast({ title: "Error", description: error.message, variant: "destructive" });
        setStudentFees([]);
      } finally {
-       setLoading(false);
+       if (!isStale()) setLoading(false);
      }
    };
 

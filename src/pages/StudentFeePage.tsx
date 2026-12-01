@@ -25,6 +25,9 @@ export default function StudentFeePage() {
 
   // State
   const [search, setSearch] = useState("");
+  // Raw text in the search box; `search` (used for fetching) follows it after a
+  // short pause so every keystroke doesn't fire a separate query.
+  const [searchInput, setSearchInput] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | StudentFee["status"]>("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedStudentFee, setSelectedStudentFee] = useState<StudentFee | null>(null);
@@ -68,10 +71,21 @@ export default function StudentFeePage() {
   useEffect(() => {
     const q = searchParams.get("q");
     if (q) {
+      setSearchInput(q);
       setSearch(q);
       setCurrentPage(1);
     }
   }, [searchParams]);
+
+  // Debounce the search box → one refetch per settled query.
+  useEffect(() => {
+    if (searchInput === search) return;
+    const timer = setTimeout(() => {
+      setSearch(searchInput);
+      setCurrentPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput, search]);
 
   // Hooks — pass search to enable server-side filtering across ALL students, not just current page
   const { studentFees, total, loading, fetchStudentFees } = useStudentFees(instId, currentPage, pageSize, search);
@@ -750,11 +764,8 @@ export default function StudentFeePage() {
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               placeholder="Search students..."
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setCurrentPage(1);
-              }}
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
               className="pl-9"
             />
           </div>
@@ -801,8 +812,8 @@ export default function StudentFeePage() {
               variant="outline"
               onClick={() => {
                 const newPage = Math.max(1, currentPage - 1);
+                // Changing `page` makes useStudentFees refetch — one request only
                 setCurrentPage(newPage);
-                fetchStudentFees(newPage);
               }}
               disabled={currentPage === 1}
             >
@@ -817,7 +828,6 @@ export default function StudentFeePage() {
               onClick={() => {
                 const newPage = currentPage + 1;
                 setCurrentPage(newPage);
-                fetchStudentFees(newPage);
               }}
               disabled={currentPage >= totalPages}
             >
