@@ -17,6 +17,8 @@ import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { TransferStudentDialog } from "@/components/shared/TransferStudentDialog";
+import { normalizeAcademicYear } from "@/lib/academic-year";
 
 interface Student {
   id: string;
@@ -34,6 +36,9 @@ interface Student {
   address?: string;
   home_address?: string;
   date_of_birth?: string;
+  batch_id?: string;
+  academic_year?: string;
+  previous_student_id?: string;
 }
 
 interface Invoice {
@@ -102,6 +107,7 @@ export default function StudentDetailPage() {
      admissionDate: ""
    });
    const [updating, setUpdating] = useState(false);
+   const [transferOpen, setTransferOpen] = useState(false);
 
    useEffect(() => {
      if (id && isUuid(id)) {
@@ -635,6 +641,9 @@ export default function StudentDetailPage() {
            <Button variant="outline" size="sm" className="h-9" onClick={() => void exportFullReport()} disabled={exporting}>
              {exporting ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Download className="w-4 h-4 mr-1" />} Full Report
            </Button>
+           <Button variant="outline" size="sm" className="h-9" onClick={() => setTransferOpen(true)}>
+             Transfer to New Year
+           </Button>
            <Button size="sm" className="h-9 shadow-md" onClick={openEditDialog}><Edit className="w-4 h-4 mr-1" /> Edit Profile</Button>
          </div>
       </div>
@@ -653,6 +662,9 @@ export default function StudentDetailPage() {
               </StatusBadge>
               <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-secondary text-[10px] font-bold text-muted-foreground uppercase border border-border/50">
                 <Clock className="w-3 h-3" /> {attendanceStats.percentage}% Attendance
+              </div>
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/10 text-[10px] font-bold text-primary uppercase border border-primary/20">
+                AY {normalizeAcademicYear(student.academic_year)}
               </div>
             </div>
             <p className="text-sm text-muted-foreground mt-0.5 font-mono">{student.enrollment_no}</p>
@@ -884,6 +896,18 @@ export default function StudentDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Transfer to New Academic Year Dialog */}
+      <TransferStudentDialog
+        open={transferOpen}
+        onOpenChange={setTransferOpen}
+        student={student as any}
+        instId={instId}
+        onTransferred={(newId) => {
+          setTransferOpen(false);
+          navigate(`/students/${newId}`);
+        }}
+      />
 
       {/* Edit Student Profile Dialog */}
       <Dialog open={editOpen} onOpenChange={setEditOpen}>

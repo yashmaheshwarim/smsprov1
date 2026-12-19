@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useAuth, AdminUser } from "@/contexts/AuthContext";
 import { useStudentFees, useFeeStats, useStudentFeeOperations, useBatchFees, type StudentFee, feeStatusColors, formatCurrency } from "@/hooks/useFees";
 import { toast } from "@/hooks/use-toast";
+import { getAcademicYearOptions, getCurrentAcademicYear, getTodayDateString, isFutureAcademicYear } from "@/lib/academic-year";
 
 export default function BatchAppliedFeesPage() {
   const { user } = useAuth();
@@ -28,6 +29,8 @@ export default function BatchAppliedFeesPage() {
 
   // State
   const [search, setSearch] = useState("");
+  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
+  const academicYearOptions = useMemo(() => getAcademicYearOptions(academicYear, 2, 3), [academicYear]);
   const [statusFilter, setStatusFilter] = useState<"all" | StudentFee["status"]>("all");
   const [batchFilter, setBatchFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -45,10 +48,10 @@ export default function BatchAppliedFeesPage() {
   });
 
   // Hooks
-  const { studentFees, total, loading, fetchStudentFees } = useStudentFees(instId, currentPage, pageSize);
+  const { studentFees, total, loading, fetchStudentFees } = useStudentFees(instId, currentPage, pageSize, "", academicYear);
   const stats = useFeeStats(studentFees);
   const { processing, addPayment, quickCreateAndPay, generateFeeReceiptPDF } = useStudentFeeOperations(instId, fetchStudentFees);
-  const { batchFees } = useBatchFees(instId);
+  const { batchFees } = useBatchFees(instId, academicYear);
 
   // Extract unique batch names from student fees for the filter
   const batchOptions = useMemo(() => {
@@ -109,7 +112,8 @@ export default function BatchAppliedFeesPage() {
         currentPage,
         paymentForm.paymentDate,
         paymentForm.discountAmount,
-        paymentForm.discountReason
+        paymentForm.discountReason,
+        academicYear
       );
     } else {
       await addPayment(
@@ -150,7 +154,11 @@ export default function BatchAppliedFeesPage() {
         fee.original_fee || fee.final_fee,
         pending,
         "cash",
-        currentPage
+        currentPage,
+        undefined,
+        undefined,
+        undefined,
+        academicYear
       );
     } else {
       await addPayment(
@@ -471,6 +479,14 @@ export default function BatchAppliedFeesPage() {
             ← Batch Fees
           </Button>
           <h1 className="text-3xl font-bold">Batch Applied Fees</h1>
+          <select
+            value={academicYear}
+            onChange={(e) => { setAcademicYear(e.target.value); setCurrentPage(1); }}
+            className="h-8 px-3 rounded-md bg-card border border-border text-sm text-foreground outline-none"
+            title="Academic Year"
+          >
+            {academicYearOptions.map((y) => <option key={y} value={y}>AY {y}</option>)}
+          </select>
         </div>
         <div className="flex items-center gap-2">
           <Button
@@ -743,11 +759,22 @@ export default function BatchAppliedFeesPage() {
               </div>
               <div className="grid gap-2">
                 <label className="text-sm font-medium">Date</label>
-                <Input
-                  type="date"
-                  value={paymentForm.paymentDate}
-                  onChange={(e) => setPaymentForm({ ...paymentForm, paymentDate: e.target.value })}
-                />
+                {(() => {
+                  const allowFuture = isFutureAcademicYear(selectedStudentFee?.academic_year || academicYear);
+                  return (
+                    <>
+                      <Input
+                        type="date"
+                        value={paymentForm.paymentDate}
+                        max={allowFuture ? undefined : getTodayDateString()}
+                        onChange={(e) => setPaymentForm({ ...paymentForm, paymentDate: e.target.value })}
+                      />
+                      {!allowFuture && (
+                        <p className="text-xs text-muted-foreground">Future dates are not allowed for manual payments.</p>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}

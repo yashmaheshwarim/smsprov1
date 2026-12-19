@@ -13,6 +13,7 @@ import { useAuth, AdminUser } from "@/contexts/AuthContext";
 import { useStudentFees, useFeeStats, useStudentFeeOperations, useBatchFees, type StudentFee, feeStatusColors, formatCurrency } from "@/hooks/useFees";
 import { supabase, isUuid } from "@/lib/supabase";
 import { toast } from "@/hooks/use-toast";
+import { getAcademicYearOptions, getCurrentAcademicYear, getTodayDateString, isFutureAcademicYear } from "@/lib/academic-year";
 
 export default function StudentFeePage() {
   const { user } = useAuth();
@@ -25,6 +26,8 @@ export default function StudentFeePage() {
 
   // State
   const [search, setSearch] = useState("");
+  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
+  const academicYearOptions = useMemo(() => getAcademicYearOptions(academicYear, 2, 3), [academicYear]);
   // Raw text in the search box; `search` (used for fetching) follows it after a
   // short pause so every keystroke doesn't fire a separate query.
   const [searchInput, setSearchInput] = useState("");
@@ -88,10 +91,10 @@ export default function StudentFeePage() {
   }, [searchInput, search]);
 
   // Hooks — pass search to enable server-side filtering across ALL students, not just current page
-  const { studentFees, total, loading, fetchStudentFees } = useStudentFees(instId, currentPage, pageSize, search);
+  const { studentFees, total, loading, fetchStudentFees } = useStudentFees(instId, currentPage, pageSize, search, academicYear);
   const stats = useFeeStats(studentFees);
   const { processing, addPayment, applyDiscount, deleteStudentFee, generateFeeReceiptPDF, createStudentFee, updateStudentFee, quickCreateAndPay, removePayment } = useStudentFeeOperations(instId, fetchStudentFees);
-  const { batchFees } = useBatchFees(instId);
+  const { batchFees } = useBatchFees(instId, academicYear);
 
   // Fetch students for add dialog
   const fetchStudentsList = async () => {
@@ -99,8 +102,9 @@ export default function StudentFeePage() {
     try {
       const { data: students, error } = await supabase
         .from("students")
-        .select("id, name, enrollment_no, batch_id")
+        .select("id, name, enrollment_no, batch_id, academic_year")
         .eq("institute_id", instId)
+        .eq("academic_year", academicYear)
         .order("name", { ascending: true });
       if (error) throw error;
 
@@ -134,7 +138,7 @@ export default function StudentFeePage() {
     if (isUuid(instId)) {
       fetchStudentsList();
     }
-  }, [instId]);
+  }, [instId, academicYear]);
 
   // Handlers
   const handleAddStudentFee = async () => {
@@ -145,6 +149,7 @@ export default function StudentFeePage() {
       discountAmount: studentFeeForm.discountAmount,
       discountReason: studentFeeForm.discountReason,
       status: studentFeeForm.status,
+      academicYear,
     });
     setAddStudentFeeOpen(false);
     setStudentFeeForm({ studentId: "", batchFeeId: "", originalFee: "", discountAmount: "", discountReason: "", status: "pending" });
@@ -193,10 +198,23 @@ export default function StudentFeePage() {
 
   // Filtered data
   const filteredStudentFees = useMemo(() => {
+    const q = search.toLowerCase();
+    const qNoHash = q.replace(/^#/, "");
+    // All-digit queries are receipt numbers: compare the numeric part exactly, so
+    // "723" doesn't also pull in "1723" (prefixes like MT-723 still match).
+    const numericQuery = /^\d+$/.test(qNoHash) ? qNoHash : null;
+    const receiptMatches = (r: string) =>
+      numericQuery !== null
+        ? r.replace(/\D/g, "") === numericQuery
+        : r.toLowerCase().includes(qNoHash);
     return studentFees.filter((fee) => {
-      const matchSearch = (fee.student_name || "").toLowerCase().includes(search.toLowerCase()) ||
-        fee.id.toLowerCase().includes(search.toLowerCase()) ||
-        (fee.enrollment_no || "").toLowerCase().includes(search.toLowerCase());
+      const receipts = [fee.receipt_id, ...(fee.receipt_ids || [])]
+        .filter(Boolean)
+        .map((r) => String(r));
+      const matchSearch = (fee.student_name || "").toLowerCase().includes(q) ||
+        fee.id.toLowerCase().includes(q) ||
+        (fee.enrollment_no || "").toLowerCase().includes(q) ||
+        receipts.some(receiptMatches);
       const matchStatus = statusFilter === "all" || fee.status === statusFilter;
       return matchSearch && matchStatus;
     });
@@ -237,7 +255,8 @@ export default function StudentFeePage() {
         currentPage,
         paymentForm.paymentDate,
         paymentForm.discountAmount,
-        paymentForm.discountReason
+        paymentForm.discountReason,
+        academicYear
       );
       if (success) {
         setQuickPayOpen(false);
@@ -281,7 +300,8 @@ export default function StudentFeePage() {
         currentPage,
         paymentForm.paymentDate,
         paymentForm.discountAmount,
-        paymentForm.discountReason
+        paymentForm.discountReason,
+        academicYear
       );
     } else {
       await addPayment(
@@ -478,6 +498,26 @@ export default function StudentFeePage() {
           )}
         </div>
       ),
+    },
+    {
+      key: "receipt_id",
+      title: "Receipt No",
+      render: (fee: StudentFee) => {
+        const receipts = [...new Set([fee.receipt_id, ...(fee.receipt_ids || [])].filter(Boolean) as string[])]
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        if (receipts.length === 0) {
+          return <span className="text-xs text-muted-foreground">—</span>;
+        }
+        return (
+          <div className="flex flex-col gap-0.5">
+            {receipts.map((r) => (
+              <span key={r} className="text-xs font-mono text-foreground">
+                #{r}
+              </span>
+            ))}
+          </div>
+        );
+      },
     },
     {
       key: "due_date",
@@ -701,6 +741,14 @@ export default function StudentFeePage() {
             Batch Applied
           </Button>
           <h1 className="text-3xl font-bold">Student Fees</h1>
+          <select
+            value={academicYear}
+            onChange={(e) => { setAcademicYear(e.target.value); setCurrentPage(1); }}
+            className="h-8 px-3 rounded-md bg-card border border-border text-sm text-foreground outline-none"
+            title="Academic Year"
+          >
+            {academicYearOptions.map((y) => <option key={y} value={y}>AY {y}</option>)}
+          </select>
         </div>
         <div className="flex items-center gap-2">
           <Button
@@ -763,7 +811,7 @@ export default function StudentFeePage() {
           <div className="relative flex-1">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search students..."
+              placeholder="Search by name, enrollment no, or receipt no..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               className="pl-9"
@@ -1086,11 +1134,22 @@ export default function StudentFeePage() {
               </div>
               <div className="grid gap-2">
                 <label className="text-sm font-medium">Payment Date</label>
-                <Input
-                  type="date"
-                  value={paymentForm.paymentDate}
-                  onChange={(e) => setPaymentForm({ ...paymentForm, paymentDate: e.target.value })}
-                />
+                {(() => {
+                  const allowFuture = isFutureAcademicYear(selectedStudentFee?.academic_year || quickPayFee?.academic_year || academicYear);
+                  return (
+                    <>
+                      <Input
+                        type="date"
+                        value={paymentForm.paymentDate}
+                        max={allowFuture ? undefined : getTodayDateString()}
+                        onChange={(e) => setPaymentForm({ ...paymentForm, paymentDate: e.target.value })}
+                      />
+                      {!allowFuture && (
+                        <p className="text-xs text-muted-foreground">Future dates are not allowed for manual payments.</p>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}

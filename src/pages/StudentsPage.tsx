@@ -16,6 +16,8 @@ import { useTableRealtime } from "@/hooks/use-realtime";
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { DataImportDialog } from "@/components/shared/DataImportDialog";
+import { TransferStudentDialog } from "@/components/shared/TransferStudentDialog";
+import { getAcademicYearOptions, getCurrentAcademicYear, normalizeAcademicYear } from "@/lib/academic-year";
 
 
 
@@ -44,6 +46,10 @@ export default function StudentsPage() {
   const [suspendOpen, setSuspendOpen] = useState(false);
   const [suspendStudent, setSuspendStudent] = useState<Student | null>(null);
   const [suspendDays, setSuspendDays] = useState("");
+  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferStudent, setTransferStudent] = useState<Student | null>(null);
+  const academicYearOptions = useMemo(() => getAcademicYearOptions(academicYear, 2, 3), [academicYear]);
 
   useEffect(() => {
     if (isUuid(instId)) {
@@ -51,7 +57,7 @@ export default function StudentsPage() {
     } else {
       setLoading(false);
     }
-  }, [instId]);
+  }, [instId, academicYear]);
 
   const fetchData = async (showLoader = true) => {
     if (showLoader) setLoading(true);
@@ -68,11 +74,12 @@ export default function StudentsPage() {
       setDbBatches(bData || []);
     }
 
-    // 2. Fetch Students — restrict by batch for teachers
+    // 2. Fetch Students — restrict by academic year and batch for teachers
     let studentsQuery = supabase
       .from('students')
       .select('*')
-      .eq('institute_id', instId);
+      .eq('institute_id', instId)
+      .eq('academic_year', academicYear);
 
     if (isTeacher && teacher?.assignedClasses?.length) {
       studentsQuery = studentsQuery.in('batch_name', teacher.assignedClasses);
@@ -99,6 +106,7 @@ export default function StudentsPage() {
         parentName: s.guardian_name,
         joinDate: s.join_date,
         suspended_until: s.suspended_until || null,
+        academic_year: s.academic_year || normalizeAcademicYear(null),
       } as any)));
     }
     
@@ -160,7 +168,7 @@ export default function StudentsPage() {
 
           <div>
             <p className="text-sm font-medium text-foreground group-hover:text-primary transition-colors">{s.name}</p>
-            <p className="text-xs text-muted-foreground">{s.enrollmentNo}</p>
+            <p className="text-xs text-muted-foreground">{s.enrollmentNo}{(s as any).academic_year ? ` · ${(s as any).academic_year}` : ""}</p>
           </div>
         </Link>
       ),
@@ -233,6 +241,17 @@ export default function StudentsPage() {
             className="text-primary hover:text-primary hover:bg-primary/10"
           >
             Edit Batch
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setTransferStudent(s);
+              setTransferOpen(true);
+            }}
+            className="text-primary hover:text-primary hover:bg-primary/10"
+          >
+            Transfer
           </Button>
           <Button
             variant="ghost"
@@ -371,7 +390,15 @@ export default function StudentsPage() {
     <div className="p-4 lg:p-6 space-y-4 animate-fade-in">
       {/* Toolbar */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+          <select
+            value={academicYear}
+            onChange={(e) => { setAcademicYear(e.target.value); setPage(1); }}
+            className="h-9 px-3 rounded-md bg-card border border-border text-sm text-foreground outline-none"
+            title="Academic Year"
+          >
+            {academicYearOptions.map((y) => <option key={y} value={y}>AY {y}</option>)}
+          </select>
           <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-card border border-border flex-1 sm:flex-initial sm:w-64">
             <Search className="w-4 h-4 text-muted-foreground" />
             <input
@@ -601,7 +628,8 @@ export default function StudentsPage() {
                      ? form.dateOfBirth.split('-').reverse().join('-')
                      : null,
                    join_date: form.admissionDate || new Date().toISOString().split('T')[0],
-                   enrollment_no: `MT-${new Date().getFullYear()}${Math.floor(1000 + Math.random() * 9000)}`
+                   enrollment_no: `MT-${new Date().getFullYear()}${Math.floor(1000 + Math.random() * 9000)}`,
+                   academic_year: academicYear
                  }])
                  .select()
                  .single();
@@ -647,6 +675,15 @@ export default function StudentsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Transfer to New Academic Year Dialog */}
+      <TransferStudentDialog
+        open={transferOpen}
+        onOpenChange={setTransferOpen}
+        student={transferStudent as any}
+        instId={instId}
+        onTransferred={() => void fetchData(false)}
+      />
 
       {/* Edit Batch Dialog */}
       <Dialog open={editBatchOpen} onOpenChange={setEditBatchOpen}>

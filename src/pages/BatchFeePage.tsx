@@ -12,6 +12,7 @@ import { useAuth, AdminUser } from "@/contexts/AuthContext";
 import { useBatches, useBatchFees, useBatchFeeOperations, type BatchFee, formatCurrency } from "@/hooks/useFees";
 import { supabase, isUuid } from "@/lib/supabase";
 import { toast } from "@/hooks/use-toast";
+import { getAcademicYearOptions, getCurrentAcademicYear } from "@/lib/academic-year";
 
 export default function BatchFeePage() {
   const { user } = useAuth();
@@ -22,6 +23,8 @@ export default function BatchFeePage() {
 
   // State
   const [search, setSearch] = useState("");
+  const [academicYear, setAcademicYear] = useState(getCurrentAcademicYear());
+  const academicYearOptions = useMemo(() => getAcademicYearOptions(academicYear, 2, 3), [academicYear]);
   const [addBatchFeeOpen, setAddBatchFeeOpen] = useState(false);
   const [editBatchFeeOpen, setEditBatchFeeOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -45,7 +48,7 @@ export default function BatchFeePage() {
 
   // Hooks
   const { batches } = useBatches(instId);
-  const { batchFees, loading: batchFeesLoading, fetchBatchFees } = useBatchFees(instId);
+  const { batchFees, loading: batchFeesLoading, fetchBatchFees } = useBatchFees(instId, academicYear);
   const { creating, deleting, createBatchFee, updateBatchFee, deleteBatchFee } = useBatchFeeOperations(instId, fetchBatchFees);
 
   // Filtered data
@@ -67,9 +70,10 @@ export default function BatchFeePage() {
       // Get all students in this batch
       const { data: batchStudents, error: studentsError } = await supabase
         .from("students")
-        .select("id, name, enrollment_no, batch_id, created_at")
+        .select("id, name, enrollment_no, batch_id, created_at, academic_year")
         .eq("institute_id", instId)
         .eq("batch_id", fee.batch_id)
+        .eq("academic_year", fee.academic_year || academicYear)
         .eq("status", "active")
         .order("name", { ascending: true });
 
@@ -131,6 +135,7 @@ export default function BatchFeePage() {
         paid_fees: 0,
         discount_amount: 0,
         status: "pending" as const,
+        academic_year: viewBatchFee.academic_year || academicYear,
       }));
 
       const { error } = await supabase
@@ -163,7 +168,10 @@ export default function BatchFeePage() {
       key: "batch_name",
       title: "Batch",
       render: (fee: BatchFee) => (
-        <span className="text-sm text-muted-foreground">{fee.batch_name}</span>
+        <div>
+          <span className="text-sm text-muted-foreground">{fee.batch_name}</span>
+          {fee.academic_year && <p className="text-[10px] text-muted-foreground">AY {fee.academic_year}</p>}
+        </div>
       ),
     },
     {
@@ -255,6 +263,7 @@ export default function BatchFeePage() {
       discountAmount: batchFeeForm.discountAmount,
       description: batchFeeForm.description,
       dueDate: batchFeeForm.dueDate,
+      academicYear,
     });
     setAddBatchFeeOpen(false);
     setBatchFeeForm({ id: "", batchId: "", title: "", totalFees: "", discountAmount: "", description: "", dueDate: "" });
@@ -357,8 +366,18 @@ export default function BatchFeePage() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold">Batch Fees</h1>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="flex items-center gap-3">
+          <h1 className="text-3xl font-bold">Batch Fees</h1>
+          <select
+            value={academicYear}
+            onChange={(e) => setAcademicYear(e.target.value)}
+            className="h-8 px-3 rounded-md bg-card border border-border text-sm text-foreground outline-none"
+            title="Academic Year"
+          >
+            {academicYearOptions.map((y) => <option key={y} value={y}>AY {y}</option>)}
+          </select>
+        </div>
         <div className="flex gap-2">
           <Button
             variant="outline"
@@ -561,6 +580,10 @@ export default function BatchFeePage() {
             <DialogTitle>{editBatchFeeOpen ? "Edit Batch Fee" : "Add Batch Fee"}</DialogTitle>
           </DialogHeader>
           <div className="grid gap-4 py-4">
+            <div className="rounded-md bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
+              Academic Year: <span className="font-semibold text-foreground">{academicYear}</span>
+              {!editBatchFeeOpen && " · Fee applies to students of this year only"}
+            </div>
             <div className="grid gap-2">
               <label className="text-sm font-medium">Batch</label>
               <Select

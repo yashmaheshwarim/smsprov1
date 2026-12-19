@@ -3,6 +3,7 @@ import { supabase, isUuid } from "@/lib/supabase";
 import { type StatusVariant } from "@/components/ui/status-badge";
 import { toast } from "@/hooks/use-toast";
 import { getNextReceiptId, buildReceiptPDF } from "@/lib/receipt-service";
+import { normalizeAcademicYear, isFutureDate, isFutureAcademicYear } from "@/lib/academic-year";
 
 // ==========================================
 // SHARED TYPES
@@ -23,6 +24,7 @@ export interface BatchFee {
   batch_name: string;
   student_count: number;
   created_at: string;
+  academic_year?: string;
 }
 
 export interface StudentFee {
@@ -44,6 +46,10 @@ export interface StudentFee {
   final_fee: number;
   created_at?: string;
   receipt_id?: string;
+  academic_year?: string;
+  // Every receipt number issued against this fee record (from `payments`), so
+  // the fees list can be searched by any receipt number, not just the latest.
+  receipt_ids?: string[];
 }
 
 // ==========================================
@@ -128,7 +134,7 @@ export function useBatches(instId: string | undefined) {
   return { batches, loading };
 }
 
-export function useBatchFees(instId: string | undefined) {
+export function useBatchFees(instId: string | undefined, academicYear?: string) {
   const [batchFees, setBatchFees] = useState<BatchFee[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -141,12 +147,15 @@ export function useBatchFees(instId: string | undefined) {
 
     try {
       setLoading(true);
-      const { data, error } = await supabase
+      let query = supabase
         .from("batch_fees")
         .select("*")
         .eq("institute_id", instId)
-        .eq("status", "active")
-        .order("created_at", { ascending: false });
+        .eq("status", "active");
+      if (academicYear) {
+        query = query.eq("academic_year", normalizeAcademicYear(academicYear));
+      }
+      const { data, error } = await query.order("created_at", { ascending: false });
 
       if (error) throw error;
 
@@ -158,11 +167,14 @@ export function useBatchFees(instId: string | undefined) {
             .eq("id", fee.batch_id)
             .single();
 
-          const { count: batchStudentCount } = await supabase
+          let countQuery = supabase
             .from("students")
             .select("*", { count: "exact", head: true })
             .eq("institute_id", instId)
             .eq("batch_id", fee.batch_id);
+          const feeYear = fee.academic_year || academicYear;
+          if (feeYear) countQuery = countQuery.eq("academic_year", normalizeAcademicYear(feeYear));
+          const { count: batchStudentCount } = await countQuery;
 
           return {
             id: fee.id,
@@ -174,6 +186,7 @@ export function useBatchFees(instId: string | undefined) {
             batch_name: batchData?.name || "Unknown Batch",
             student_count: batchStudentCount || 0,
             created_at: fee.created_at,
+            academic_year: fee.academic_year || undefined,
           };
         })
       );
@@ -189,12 +202,12 @@ export function useBatchFees(instId: string | undefined) {
 
   useEffect(() => {
     fetchBatchFees();
-  }, [instId]);
+  }, [instId, academicYear]);
 
   return { batchFees, loading, fetchBatchFees };
 }
 
-export function useStudentFees(instId: string | undefined, page: number, pageSize: number, search: string = "") {
+export function useStudentFees(instId: string | undefined, page: number, pageSize: number, search: string = "", academicYear?: string) {
   const [studentFees, setStudentFees] = useState<StudentFee[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -221,11 +234,15 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
        setLoading(true);
 
        // Step 1: Get all batch_fees for this institute (if any)
-       const { data: batchFeesData, error: batchFeesError } = await supabase
+       let batchFeesQuery = supabase
          .from("batch_fees")
          .select("id, batch_id, total_fees")
          .eq("institute_id", instId)
          .eq("status", "active");
+       if (academicYear) {
+         batchFeesQuery = batchFeesQuery.eq("academic_year", normalizeAcademicYear(academicYear));
+       }
+       const { data: batchFeesData, error: batchFeesError } = await batchFeesQuery;
 
        if (batchFeesError) throw batchFeesError;
 
@@ -243,6 +260,79 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
 
        // Build search filter for students
        const searchFilter = search.trim().toLowerCase();
+       // Strip characters that would break PostgREST's `or(...)` filter syntax
+       const searchTerm = searchFilter.replace(/[,()%]/g, "");
+
+       // Step 1b: If searching, also find students whose fee/payment receipt
+       // number matches, so a receipt number can be used to locate a student.
+       // An all-digit query is treated as a receipt NUMBER, not a fragment:
+       // the numeric part must match exactly, so "723" no longer also returns
+       // "1723" (receipt numbers with a prefix, e.g. MT-723, still match).
+       const numericTerm = /^\d+$/.test(searchTerm) ? searchTerm : null;
+       const receiptMatches = (receiptId: any) => {
+         if (receiptId === null || receiptId === undefined) return false;
+         const value = String(receiptId);
+         return numericTerm !== null
+           ? value.replace(/\D/g, "") === numericTerm
+           : value.toLowerCase().includes(searchTerm);
+       };
+
+       let receiptStudentIds: string[] = [];
+       if (searchTerm) {
+         // Receipt numbers issued on payments
+         const { data: paymentMatches } = await supabase
+           .from("payments")
+           .select("student_fee_id, receipt_id")
+           .ilike("receipt_id", `%${searchTerm}%`);
+
+         const paymentFeeIds = [
+           ...new Set(
+             (paymentMatches || [])
+               .filter((p: any) => receiptMatches(p.receipt_id))
+               .map((p: any) => p.student_fee_id)
+               .filter(Boolean)
+           ),
+         ];
+
+         // Receipt number stored on the fee record itself
+         const { data: directFeeMatches } = await supabase
+           .from("student_fees")
+           .select("student_id, receipt_id")
+           .eq("institute_id", instId)
+           .ilike("receipt_id", `%${searchTerm}%`);
+         if (isStale()) return;
+
+         let feeMatches = (directFeeMatches || []).filter((sf: any) =>
+           receiptMatches(sf.receipt_id)
+         );
+
+         if (paymentFeeIds.length > 0) {
+           const { data: paymentFeeRows } = await supabase
+             .from("student_fees")
+             .select("student_id")
+             .eq("institute_id", instId)
+             .in("id", paymentFeeIds);
+           if (isStale()) return;
+           feeMatches = feeMatches.concat((paymentFeeRows || []) as any);
+         }
+
+         receiptStudentIds = [
+           ...new Set(feeMatches.map((sf: any) => sf.student_id).filter(Boolean)),
+         ];
+       }
+
+       // Build the server-side student filter (name / enrollment / receipt match)
+       const buildStudentFilter = (query: any) => {
+         if (!searchTerm) return query;
+         const parts = [
+           `name.ilike.%${searchTerm}%`,
+           `enrollment_no.ilike.%${searchTerm}%`,
+         ];
+         if (receiptStudentIds.length > 0) {
+           parts.push(`id.in.(${receiptStudentIds.join(",")})`);
+         }
+         return query.or(parts.join(","));
+       };
 
        // Step 2: Get total count of filtered students first
        let countQuery = supabase
@@ -250,12 +340,11 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
          .select("*", { count: "exact", head: true })
          .eq("institute_id", instId)
          .eq("status", "active");
-
-       if (searchFilter) {
-         countQuery = countQuery.or(
-           `name.ilike.%${searchFilter}%,enrollment_no.ilike.%${searchFilter}%`
-         );
+       if (academicYear) {
+         countQuery = countQuery.eq("academic_year", normalizeAcademicYear(academicYear));
        }
+
+       countQuery = buildStudentFilter(countQuery);
 
        const { count, error: countError } = await countQuery;
        if (isStale()) return;
@@ -268,17 +357,16 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
 
        let studentQuery = supabase
          .from("students")
-         .select("id, name, enrollment_no, created_at, batch_id")
+         .select("id, name, enrollment_no, created_at, batch_id, academic_year")
          .eq("institute_id", instId)
          .eq("status", "active")
          .order("name", { ascending: true })
          .range(from, to);
-
-       if (searchFilter) {
-         studentQuery = studentQuery.or(
-           `name.ilike.%${searchFilter}%,enrollment_no.ilike.%${searchFilter}%`
-         );
+       if (academicYear) {
+         studentQuery = studentQuery.eq("academic_year", normalizeAcademicYear(academicYear));
        }
+
+       studentQuery = buildStudentFilter(studentQuery);
 
        const { data: studentsData, error: studentsError } = await studentQuery;
        if (isStale()) return;
@@ -316,6 +404,22 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
          studentFeesMap[sf.student_id].push(sf);
        });
 
+       // Step 4b: Attach every receipt number issued against these fee records
+       const receiptsByFee: Record<string, string[]> = {};
+       const feeIds = (studentFeesData || []).map((sf: any) => sf.id);
+       if (feeIds.length > 0) {
+         const { data: paymentRows } = await supabase
+           .from("payments")
+           .select("student_fee_id, receipt_id")
+           .in("student_fee_id", feeIds)
+           .not("receipt_id", "is", null);
+         (paymentRows || []).forEach((p: any) => {
+           if (!p.receipt_id) return;
+           if (!receiptsByFee[p.student_fee_id]) receiptsByFee[p.student_fee_id] = [];
+           receiptsByFee[p.student_fee_id].push(String(p.receipt_id));
+         });
+       }
+
        // Step 5: Build formatted rows
        // For students with existing student_fees: one row per fee record
        // For students with none: one synthetic row using first batch fee of their batch (if exists)
@@ -345,6 +449,9 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
                original_fee: Number(sf.original_fee ?? sf.discounted_fees ?? 0),
                final_fee: Number(sf.final_fee ?? sf.discounted_fees ?? 0),
                created_at: sf.created_at,
+               receipt_id: sf.receipt_id || undefined,
+               receipt_ids: receiptsByFee[sf.id] || [],
+               academic_year: sf.academic_year || student.academic_year || undefined,
              });
            });
          } else if (batchFeeList.length > 0) {
@@ -362,10 +469,11 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
              enrollment_no: student.enrollment_no,
              admission_date: student.created_at,
              batch_name: batchNameMap[student.batch_id] || "Unknown Batch",
-             original_fee: firstFee.total_fees,
-             final_fee: firstFee.total_fees,
-             created_at: student.created_at,
-           });
+                            original_fee: firstFee.total_fees,
+               final_fee: firstFee.total_fees,
+               created_at: student.created_at,
+               academic_year: student.academic_year || undefined,
+             });
          } else {
            // No batch fee exists for this student's batch - still show student with zero fees
            formatted.push({
@@ -383,6 +491,7 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
              original_fee: 0,
              final_fee: 0,
              created_at: student.created_at,
+             academic_year: student.academic_year || undefined,
            });
          }
        });
@@ -401,7 +510,7 @@ export function useStudentFees(instId: string | undefined, page: number, pageSiz
 
   useEffect(() => {
     fetchStudentFees();
-  }, [instId, page, search]);
+  }, [instId, page, search, academicYear]);
 
   return { studentFees, total, loading, fetchStudentFees };
 }
@@ -435,6 +544,7 @@ export function useBatchFeeOperations(
     discountAmount: string;
     description: string;
     dueDate: string;
+    academicYear?: string;
   }) => {
     if (!instId || !isUuid(instId)) return;
     if (!formData.batchId || !formData.title || !formData.totalFees) {
@@ -444,6 +554,7 @@ export function useBatchFeeOperations(
 
     setCreating(true);
     try {
+      const feeYear = normalizeAcademicYear(formData.academicYear);
       const { data: batchFeeData, error: batchFeeError } = await supabase
         .from("batch_fees")
         .insert([{
@@ -453,18 +564,23 @@ export function useBatchFeeOperations(
           total_fees: parseFloat(formData.totalFees),
           description: formData.description || null,
           due_date: formData.dueDate || null,
+          academic_year: feeYear,
         }])
         .select()
         .single();
 
       if (batchFeeError) throw batchFeeError;
 
-      const { data: batchStudents, error: studentsError } = await supabase
+      let studentsQuery = supabase
         .from("students")
         .select("id, name, enrollment_no")
         .eq("institute_id", instId)
         .eq("batch_id", formData.batchId)
         .eq("status", "active");
+      if (formData.academicYear) {
+        studentsQuery = studentsQuery.eq("academic_year", feeYear);
+      }
+      const { data: batchStudents, error: studentsError } = await studentsQuery;
 
       if (studentsError) throw studentsError;
 
@@ -482,6 +598,7 @@ export function useBatchFeeOperations(
           paid_fees: 0,
           discount_amount: discountAmount,
           status: "pending" as const,
+          academic_year: feeYear,
         }));
 
         // Delete any existing student_fee records for these students + this batch_fee first (in case of re-apply)
@@ -727,6 +844,17 @@ export function useStudentFeeOperations(
       return;
     }
 
+    // Manual fee deposits cannot use a future date. Future dates are only allowed
+    // for a future academic year (created by Academic Transfer).
+    if (isFutureDate(paymentDate) && !isFutureAcademicYear(studentFee.academic_year)) {
+      toast({
+        title: "Invalid Payment Date",
+        description: "Payment date cannot be in the future. Choose today or an earlier date.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     // Optional discount applied at payment time — adds to any existing discount
     // on the fee and lowers the final fee before the payment is recorded.
     const enteredDiscount = discountAmount ? parseFloat(discountAmount) : 0;
@@ -921,6 +1049,7 @@ export function useStudentFeeOperations(
     discountAmount: string;
     discountReason: string;
     status: StudentFee["status"];
+    academicYear?: string;
   }) => {
     if (!instId || !isUuid(instId)) return;
     if (!formData.studentId || !formData.batchFeeId || !formData.originalFee) {
@@ -946,6 +1075,7 @@ export function useStudentFeeOperations(
           discount_amount: discountAmountNum,
           discount_reason: formData.discountReason || null,
           status: formData.status,
+          academic_year: normalizeAcademicYear(formData.academicYear),
         }]);
 
       if (error) throw error;
@@ -969,11 +1099,23 @@ export function useStudentFeeOperations(
     currentPage: number,
     paymentDate?: string,
     discountAmount?: string,
-    discountReason?: string
+    discountReason?: string,
+    academicYear?: string
   ): Promise<boolean> => {
     if (!instId || !isUuid(instId)) return false;
     if (!studentId || !batchFeeId) {
       toast({ title: "Error", description: "Missing student or batch fee.", variant: "destructive" });
+      return false;
+    }
+
+    // Manual fee deposits cannot use a future date. Future dates are only allowed
+    // for a future academic year (created by Academic Transfer).
+    if (isFutureDate(paymentDate) && !isFutureAcademicYear(academicYear)) {
+      toast({
+        title: "Invalid Payment Date",
+        description: "Payment date cannot be in the future. Choose today or an earlier date.",
+        variant: "destructive",
+      });
       return false;
     }
 
@@ -1024,6 +1166,7 @@ export function useStudentFeeOperations(
           status: newStatus,
           last_payment_date: paidFees > 0 ? payDate : null,
           receipt_id: receiptId,
+          academic_year: normalizeAcademicYear(academicYear),
         }])
         .select()
         .single();
