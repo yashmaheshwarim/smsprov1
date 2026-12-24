@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Loader2, ArrowRightCircle } from "lucide-react";
+import { Loader2, ArrowRightCircle, RefreshCw } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,7 @@ import {
   getNextAcademicYear,
   normalizeAcademicYear,
 } from "@/lib/academic-year";
+import { generateUniqueEnrollmentNo, isEnrollmentNoTaken } from "@/lib/enrollment";
 
 interface TransferStudentDialogProps {
   open: boolean;
@@ -34,6 +35,7 @@ export function TransferStudentDialog({ open, onOpenChange, student, instId, onT
   const [yearFees, setYearFees] = useState<any[]>([]);
   const [loadingFees, setLoadingFees] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [generatingEnrollment, setGeneratingEnrollment] = useState(false);
 
   const sourceYear = normalizeAcademicYear(student?.academic_year);
   const yearOptions = useMemo(
@@ -58,16 +60,47 @@ export function TransferStudentDialog({ open, onOpenChange, student, instId, onT
     if (!open || !student) return;
     const srcYear = normalizeAcademicYear(student.academic_year);
     const nextYear = getNextAcademicYear(srcYear);
-    const enrollment = student.enrollment_no || "";
     setTargetYear(nextYear);
     setTargetBatchId(student.batch_id || "");
-    setNewEnrollmentNo(enrollment ? `${enrollment}-${nextYear}` : "");
     setSetupFees(true);
     setSelectedBatchFeeId("");
     setOriginalFee("");
     setDiscountAmount("");
     setDiscountReason("");
   }, [open, student?.id]);
+
+  // Auto-generate a unique enrollment number for the new academic year
+  useEffect(() => {
+    if (!open || !student || !targetYear) return;
+    let cancelled = false;
+    setGeneratingEnrollment(true);
+    setNewEnrollmentNo("");
+    generateUniqueEnrollmentNo(supabase, targetYear)
+      .then((no) => {
+        if (!cancelled) setNewEnrollmentNo(no);
+      })
+      .catch((err) => {
+        console.error("Could not generate enrollment number:", err);
+      })
+      .finally(() => {
+        if (!cancelled) setGeneratingEnrollment(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, student?.id, targetYear]);
+
+  const handleRegenerateEnrollment = async () => {
+    if (!targetYear) return;
+    setGeneratingEnrollment(true);
+    try {
+      setNewEnrollmentNo(await generateUniqueEnrollmentNo(supabase, targetYear));
+    } catch (error: any) {
+      toast({ title: "Error", description: error.message || "Could not generate enrollment number.", variant: "destructive" });
+    } finally {
+      setGeneratingEnrollment(false);
+    }
+  };
 
   useEffect(() => {
     if (!open || !instId) return;
@@ -134,8 +167,8 @@ export function TransferStudentDialog({ open, onOpenChange, student, instId, onT
       toast({ title: "Error", description: "Select a batch for the new academic year.", variant: "destructive" });
       return;
     }
-    if (!newEnrollmentNo.trim()) {
-      toast({ title: "Error", description: "Enter an enrollment number for the new academic year.", variant: "destructive" });
+    if (generatingEnrollment || !newEnrollmentNo.trim()) {
+      toast({ title: "Error", description: "Wait for the new enrollment number to be generated.", variant: "destructive" });
       return;
     }
     if (setupFees && !selectedBatchFeeId) {
@@ -172,6 +205,13 @@ export function TransferStudentDialog({ open, onOpenChange, student, instId, onT
 
       const selectedBatch = batches.find((b) => b.id === targetBatchId);
 
+      // Make sure the enrollment number is not used by another student
+      let enrollmentToUse = newEnrollmentNo.trim();
+      if (await isEnrollmentNoTaken(supabase, enrollmentToUse)) {
+        enrollmentToUse = await generateUniqueEnrollmentNo(supabase, targetYear);
+        setNewEnrollmentNo(enrollmentToUse);
+      }
+
       const { data: newStudent, error: insertErr } = await supabase
         .from("students")
         .insert([{
@@ -180,7 +220,7 @@ export function TransferStudentDialog({ open, onOpenChange, student, instId, onT
           name: source.name,
           batch_id: targetBatchId,
           batch_name: selectedBatch?.name || null,
-          enrollment_no: newEnrollmentNo.trim(),
+          enrollment_no: enrollmentToUse,
           academic_year: targetYear,
           previous_student_id: source.id,
           status: "active",
@@ -283,12 +323,26 @@ export function TransferStudentDialog({ open, onOpenChange, student, instId, onT
 
           <div className="space-y-1.5">
             <label className="text-sm font-medium">Enrollment Number for New Year</label>
-            <Input
-              value={newEnrollmentNo}
-              onChange={(e) => setNewEnrollmentNo(e.target.value)}
-              placeholder="e.g. MT-2026-1234"
-            />
-            <p className="text-xs text-muted-foreground">Required and must be different from the old year's enrollment number.</p>
+            <div className="flex items-center gap-2">
+              <Input
+                value={newEnrollmentNo}
+                readOnly
+                placeholder={generatingEnrollment ? "Generating..." : "Auto-generated"}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                onClick={handleRegenerateEnrollment}
+                disabled={generatingEnrollment || submitting}
+                title="Generate another enrollment number"
+              >
+                <RefreshCw className={`w-4 h-4 ${generatingEnrollment ? "animate-spin" : ""}`} />
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Generated automatically and unique for this student in the new academic year.
+            </p>
           </div>
 
           <div className="rounded-lg border border-border/60 p-3 space-y-3">
